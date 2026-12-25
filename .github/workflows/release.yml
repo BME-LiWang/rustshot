@@ -60,13 +60,50 @@ jobs:
           $hExe = (Get-FileHash "release_out\RustShot.exe" -Algorithm SHA256).Hash.ToLower()
           $sums = "$hZip  $zipName`n$hExe  RustShot.exe`n"
           [System.IO.File]::WriteAllText("release_out\SHA256SUMS.txt", $sums, [System.Text.UTF8Encoding]::new($false))
-          Get-Content "release_out\SHA256SUMS.txt"
+
+          $body = @"
+          ### 下载与完整性校验
+
+          - 便携压缩包：**``$zipName``**（解压后直接双击 ``RustShot.exe`` 即可使用）
+          - 校验清单：**``SHA256SUMS.txt``**
+
+          ```text
+          $hZip  $zipName
+          $hExe  RustShot.exe
+          ```
+
+          PowerShell 一键核验下载文件完整性：
+
+          ```powershell
+          (Get-FileHash ".\$zipName" -Algorithm SHA256).Hash.ToLower()
+          ```
+
+          > 首次运行若弹出 Windows SmartScreen 提示，点击「更多信息」→「仍要运行」即可。欢迎在 [Issues](https://github.com/BME-LiWang/rustshot/issues) 提出改进意见！
+          "@
+          [System.IO.File]::WriteAllText("release_out\RELEASE_BODY.md", $body, [System.Text.UTF8Encoding]::new($false))
+
+      - name: Verify SHA256SUMS.txt integrity
+        shell: pwsh
+        run: |
+          $lines = Get-Content "release_out\SHA256SUMS.txt" | Where-Object { $_.Trim() -ne "" }
+          if ($lines.Count -lt 2) { throw "SHA256SUMS.txt missing expected entries" }
+          foreach ($line in $lines) {
+            $parts = $line -split "\s+", 2
+            $expected = $parts[0].Trim().ToLower()
+            $file = $parts[1].Trim()
+            $actual = (Get-FileHash "release_out\$file" -Algorithm SHA256).Hash.ToLower()
+            if ($actual -ne $expected) {
+              throw "SHA256 mismatch for ${file}: expected $expected, got $actual"
+            }
+            Write-Host "Verified SHA256 OK: $file ($actual)"
+          }
 
       - name: Publish GitHub Release with assets & SHA256SUMS.txt
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/v')
         with:
           name: "RustShot Optical Studio ${{ github.ref_name }}"
+          body_path: release_out/RELEASE_BODY.md
           generate_release_notes: true
           files: |
             release_out/RustShot_*_Windows_x64.zip
