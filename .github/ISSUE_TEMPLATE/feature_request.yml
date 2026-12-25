@@ -1,0 +1,23 @@
+name: 功能建议 / 体验改进
+description: 欢迎分享任何功能想法、交互优化或界面改进建议！
+title: "[建议] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: 您希望增加或改进什么？
+      description: 简洁描述您遇到的问题或想要的新功能。
+      placeholder: 例如：希望在贴图窗口支持快捷键旋转 90°……
+    validations:
+      required: true
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 使用场景
+      description: 这个功能会在什么日常场景下帮到您？
+  - type: textarea
+    id: extra
+    attributes:
+      label: 参考软件或截图（可选）
+      description: 如有参考截图或交互范例，可直接粘贴图片到这里。

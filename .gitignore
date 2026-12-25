@@ -1,0 +1,13 @@
+/target/
+/dist/
+/captures/
+/history/
+config.toml
+last_crash.log
+build.bat
+*.exe
+*.pdb
+*.zip
+*.log
+.DS_Store
+Thumbs.db

@@ -1,0 +1,31 @@
+name: Bug 反馈
+description: 遇到闪退、显示异常或快捷键问题？告诉我们方便快速修复！
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: 问题描述
+      description: 发生了什么？预期行为应该是什么？
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 按 F1 启动截屏
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: 系统与显示器环境
+      placeholder: 例如：Windows 11 24H2，2560×1600 150% 缩放（单屏 / 双屏）
+  - type: textarea
+    id: log
+    attributes:
+      label: 报错截图或 last_crash.log 内容（可选）
+      description: 如发生异常，可查看 RustShot.exe 同级目录下是否生成 last_crash.log。
