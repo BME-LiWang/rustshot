@@ -623,6 +623,8 @@ pub fn render_ui_chrome_onto_bgra(
     dpi_scale: f32,
     accent_rgb: [u8; 3],
     show_size_badge: bool,
+    show_shortcut_hud: bool,
+    mon_bounds: ScreenRect,
 ) -> Vec<UiTextItem> {
     let s = dpi_scale.clamp(1.0, 2.5);
     let dp = |v: f32| -> i32 { (v * s).round() as i32 };
@@ -728,7 +730,223 @@ pub fn render_ui_chrome_onto_bgra(
         render_toolbar_onto_bgra(dst_bgra, desk_w, desk_h, lay, hover_btn, &mut text_items);
     }
 
+    // 4. PixPin / RustPin-style Bottom-Left Contextual Shortcut HUD (auto-dodges cursor/selection/toolbar!)
+    if show_shortcut_hud && !is_selecting {
+        draw_shortcut_hud(
+            dst_bgra,
+            desk_w,
+            desk_h,
+            mon_bounds,
+            is_locked_sel,
+            cursor,
+            sel,
+            layout,
+            s,
+            accent_rgb,
+            &mut text_items,
+        );
+    }
+
     text_items
+}
+
+fn rects_overlap(a: ScreenRect, b: ScreenRect) -> bool {
+    a.x < b.right() && a.right() > b.x && a.y < b.bottom() && a.bottom() > b.y
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_shortcut_hud(
+    dst_bgra: &mut [u8],
+    desk_w: u32,
+    desk_h: u32,
+    mon_bounds: ScreenRect,
+    is_locked_sel: bool,
+    cursor: (i32, i32),
+    sel: Option<ScreenRect>,
+    layout: Option<&ToolbarLayout>,
+    s: f32,
+    accent_rgb: [u8; 3],
+    text_items: &mut Vec<UiTextItem>,
+) {
+    let dp = |v: f32| -> i32 { (v * s).round() as i32 };
+    let rows: &[(&str, &str)] = if is_locked_sel {
+        &[
+            ("Enter / 双击", "复制截图并完成"),
+            ("1~9 / T", "图形 · 擦除 · 文字"),
+            ("Shift + 拖柄", "45° / 1:1 精准吸附"),
+            ("P / B / S", "贴图 · 美化 · 另存为"),
+            ("L / G / O / A", "长截 · 录屏 · OCR · AI"),
+            ("方向键", "1px 微调选区"),
+            ("Ctrl+Z / H", "撤销 · 隐藏本提示"),
+        ]
+    } else {
+        &[
+            ("左键拖拽", "框选截屏区域"),
+            ("鼠标滚轮", "切换 UIA 控件层级"),
+            ("Shift", "切换 HEX / RGB 色制"),
+            ("C", "复制当前像素色号"),
+            ("L", "悬停区域直接长截屏"),
+            ("右键 / Esc", "取消退出"),
+            ("H", "隐藏 / 显示本提示"),
+        ]
+    };
+
+    let pad_x = dp(12.0);
+    let pad_y = dp(10.0);
+    let hdr_h = dp(24.0);
+    let row_h = dp(25.0);
+    let key_w = dp(96.0);
+    let desc_w = dp(142.0);
+    let gap = dp(10.0);
+    let card_w = pad_x * 2 + key_w + gap + desc_w;
+    let card_h = pad_y * 2 + hdr_h + dp(6.0) + rows.len() as i32 * row_h;
+    let margin = dp(16.0);
+
+    let bl = ScreenRect {
+        x: (mon_bounds.x + margin).max(0),
+        y: (mon_bounds.bottom() - card_h - margin).max(mon_bounds.y + margin),
+        w: card_w,
+        h: card_h,
+    };
+    let br = ScreenRect {
+        x: (mon_bounds.right() - card_w - margin).max(mon_bounds.x + margin),
+        y: bl.y,
+        w: card_w,
+        h: card_h,
+    };
+
+    let is_blocked = |cand: ScreenRect| -> bool {
+        let padded = ScreenRect {
+            x: cand.x - dp(12.0),
+            y: cand.y - dp(12.0),
+            w: cand.w + dp(24.0),
+            h: cand.h + dp(24.0),
+        };
+        if padded.contains(cursor.0, cursor.1) {
+            return true;
+        }
+        if is_locked_sel {
+            if let Some(sr) = sel {
+                if rects_overlap(padded, sr) {
+                    return true;
+                }
+            }
+        }
+        if let Some(lay) = layout {
+            if rects_overlap(padded, lay.main_panel) {
+                return true;
+            }
+            if let Some(sp) = lay.sub_panel {
+                if rects_overlap(padded, sp) {
+                    return true;
+                }
+            }
+            if let Some(dd) = lay.dropdown_panel {
+                if rects_overlap(padded, dd) {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+
+    let card = if !is_blocked(bl) {
+        bl
+    } else if !is_blocked(br) {
+        br
+    } else {
+        return;
+    };
+
+    let sh_pad = dp(14.0);
+    let ox = (card.x - sh_pad).max(0);
+    let oy = (card.y - sh_pad).max(0);
+    let ex = (card.right() + sh_pad).min(desk_w as i32);
+    let ey = (card.bottom() + sh_pad).min(desk_h as i32);
+    let pw = (ex - ox).max(1) as u32;
+    let ph = (ey - oy).max(1) as u32;
+    let Some(mut pm) = Pixmap::new(pw, ph) else { return };
+
+    let fx = (card.x - ox) as f32;
+    let fy = (card.y - oy) as f32;
+    draw_glass_panel(&mut pm, fx, fy, card.w as f32, card.h as f32, 10.0 * s);
+
+    // Subtle header with live accent dot + divider
+    fill_circle(
+        &mut pm,
+        fx + pad_x as f32 + 4.5 * s,
+        fy + pad_y as f32 + hdr_h as f32 * 0.5,
+        3.6 * s,
+        [accent_rgb[0], accent_rgb[1], accent_rgb[2], 255],
+    );
+    let hdr_fpx = dp(12.5);
+    let row_fpx = dp(12.0);
+    text_items.push(UiTextItem::left(
+        ScreenRect {
+            x: card.x + pad_x + dp(14.0),
+            y: card.y + pad_y,
+            w: card.w - pad_x * 2 - dp(72.0),
+            h: hdr_h,
+        },
+        if is_locked_sel { "标注快捷键提示" } else { "截屏快捷键提示" },
+        [248, 250, 252],
+        hdr_fpx,
+        None,
+    ));
+    text_items.push(UiTextItem::centered(
+        ScreenRect {
+            x: card.right() - pad_x - dp(56.0),
+            y: card.y + pad_y,
+            w: dp(56.0),
+            h: hdr_h,
+        },
+        "H 隐藏",
+        [148, 163, 184],
+        dp(11.5),
+    ));
+
+    let div_y = fy + (pad_y + hdr_h + dp(2.0)) as f32;
+    draw_line(
+        &mut pm,
+        fx + pad_x as f32,
+        div_y,
+        fx + (card.w - pad_x) as f32,
+        div_y,
+        [255, 255, 255, 28],
+        1.0 * s,
+    );
+
+    let y0 = card.y + pad_y + hdr_h + dp(6.0);
+    let key_h = row_h - dp(4.0);
+    for (i, &(k_lbl, d_lbl)) in rows.iter().enumerate() {
+        let ry = y0 + i as i32 * row_h;
+        let kr = ScreenRect {
+            x: card.x + pad_x,
+            y: ry + dp(2.0),
+            w: key_w,
+            h: key_h,
+        };
+        let kfx = (kr.x - ox) as f32;
+        let kfy = (kr.y - oy) as f32;
+        fill_rounded_rect(&mut pm, kfx, kfy, kr.w as f32, kr.h as f32, 5.0 * s, [255, 255, 255, 22]);
+        stroke_rounded_rect(&mut pm, kfx + 0.5, kfy + 0.5, kr.w as f32 - 1.0, kr.h as f32 - 1.0, 5.0 * s, [255, 255, 255, 56], 1.0 * s);
+
+        text_items.push(UiTextItem::centered(kr, k_lbl, [248, 250, 252], row_fpx));
+        text_items.push(UiTextItem::left(
+            ScreenRect {
+                x: kr.right() + gap,
+                y: ry,
+                w: desc_w,
+                h: row_h,
+            },
+            d_lbl,
+            [203, 213, 225],
+            row_fpx,
+            None,
+        ));
+    }
+
+    composite_pixmap_onto_bgra(dst_bgra, desk_w, desk_h, &pm, ox, oy);
 }
 
 pub fn render_toolbar_onto_bgra(
@@ -2043,6 +2261,19 @@ mod tests {
         };
         draw_inline_text_chrome(&mut bgra, w, h, it, 1.5, &mut texts);
         render_toolbar_onto_bgra(&mut bgra, w, h, &layout, Some(26), &mut texts);
+        draw_shortcut_hud(
+            &mut bgra,
+            w,
+            h,
+            ScreenRect { x: 0, y: 0, w: w as i32, h: h as i32 },
+            true,
+            (900, 100),
+            Some(sel),
+            Some(&layout),
+            1.5,
+            [249, 115, 22],
+            &mut texts,
+        );
 
         let mut rgba = bgra_to_rgba(&bgra, w, h);
         for item in &texts {

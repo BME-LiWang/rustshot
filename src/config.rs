@@ -42,6 +42,7 @@ pub struct AppearanceConfig {
     pub mask_opacity: u8,
     pub magnifier_default_rgb: bool,
     pub show_size_badge: bool,
+    pub show_shortcut_hud: bool,
 }
 
 impl Default for AppearanceConfig {
@@ -51,6 +52,7 @@ impl Default for AppearanceConfig {
             mask_opacity: 52,
             magnifier_default_rgb: false,
             show_size_badge: true,
+            show_shortcut_hud: true,
         }
     }
 }

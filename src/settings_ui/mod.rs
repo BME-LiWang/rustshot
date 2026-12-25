@@ -272,6 +272,7 @@ enum WidgetId {
     PickBorderColor(usize),
     SetMagnifierRgb(bool),
     ToggleSizeBadge,
+    ToggleShortcutHud,
     ToggleUiaSnap,
     ToggleHideCursor,
     ToggleAutoCopyOnSave,
@@ -1379,6 +1380,10 @@ unsafe fn handle_click(hwnd: HWND, st: &mut SettingsState, clicked: Option<HitIt
         WidgetId::ToggleSizeBadge => {
             st.cfg.appearance.show_size_badge = !st.cfg.appearance.show_size_badge;
             st.save_and_notify("尺寸角标已更新");
+        }
+        WidgetId::ToggleShortcutHud => {
+            st.cfg.appearance.show_shortcut_hud = !st.cfg.appearance.show_shortcut_hud;
+            st.save_and_notify("左下角快捷键提示已更新");
         }
         WidgetId::ToggleUiaSnap => {
             st.cfg.capture.enable_uia_snap = !st.cfg.capture.enable_uia_snap;
@@ -3528,7 +3533,7 @@ fn render_workspace_body(
             y += card1_h + ui.dp(18.0);
 
             // 3. Smart Capture Card
-            let card2_h = ui.dp(276.0);
+            let card2_h = ui.dp(330.0);
             ui.card(ScreenRect { x: x0, y, w: cw, h: card2_h });
             ui.text(
                 ScreenRect { x: x0 + pad, y: y + ui.dp(16.0), w: cw - pad * 2, h: ui.dp(24.0) },
@@ -3557,6 +3562,16 @@ fn render_workspace_body(
                 "在选区左上角实时悬浮显示「宽 × 高」像素胶囊",
                 st.cfg.appearance.show_size_badge,
                 WidgetId::ToggleSizeBadge,
+                st.hover_id,
+            );
+            cy = ui.draw_toggle_row(
+                x0 + pad,
+                cy,
+                cw - pad * 2,
+                "截屏时显示左下角快捷键提示",
+                "进入截屏界面时在屏幕左下角悬浮显示常用操作提示（截屏中按 H 可随时开关）",
+                st.cfg.appearance.show_shortcut_hud,
+                WidgetId::ToggleShortcutHud,
                 st.hover_id,
             );
             cy = ui.draw_toggle_row(

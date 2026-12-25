@@ -266,6 +266,7 @@ struct OverlayState {
     dpi_scale: f32,
     accent_rgb: [u8; 3],
     show_size_badge: bool,
+    show_shortcut_hud: bool,
     toolbar_custom_pos: Option<(i32, i32)>,
     toolbar_drag_offset: (i32, i32),
 
@@ -337,6 +338,7 @@ impl OverlayState {
             dpi_scale: 1.0,
             accent_rgb,
             show_size_badge: cfg.appearance.show_size_badge,
+            show_shortcut_hud: cfg.appearance.show_shortcut_hud,
             toolbar_custom_pos: None,
             toolbar_drag_offset: (0, 0),
             outcome: None,
@@ -1301,6 +1303,10 @@ fn run_capture_overlay_with_initial_sel(
                         st.selected_ann = None;
                         let _ = InvalidateRect(hwnd, None, false);
                     }
+                } else if vk == b'H' as u16 && !ctrl {
+                    // Toggle bottom-left shortcut HUD on the fly!
+                    st.show_shortcut_hud = !st.show_shortcut_hud;
+                    let _ = InvalidateRect(hwnd, None, false);
                 } else if vk == b'C' as u16 && st.selection.is_none() {
                     let (r, g, b) = st.desktop.pixel_rgb(st.cursor.0, st.cursor.1);
                     let code = if st.color_fmt_rgb {
@@ -1811,6 +1817,20 @@ unsafe fn paint_overlay(hwnd: HWND, st: &mut OverlayState) {
         let sel_ann_rect = sel_ann.map(|a| a.bounding_rect());
         let sel_ann_handles = sel_ann.map(|a| a.control_handles()).unwrap_or_default();
 
+        let anchor_rect = st.selection.unwrap_or(ScreenRect {
+            x: st.cursor.0,
+            y: st.cursor.1,
+            w: 1,
+            h: 1,
+        });
+        let mon_bounds = monitor_bounds_for_selection(
+            anchor_rect,
+            st.desktop.origin_x,
+            st.desktop.origin_y,
+            st.desktop.width as i32,
+            st.desktop.height as i32,
+        );
+
         let text_items = render_ui_chrome_onto_bgra(
             dst,
             st.desktop.width,
@@ -1829,6 +1849,8 @@ unsafe fn paint_overlay(hwnd: HWND, st: &mut OverlayState) {
             st.dpi_scale,
             st.accent_rgb,
             st.show_size_badge,
+            st.show_shortcut_hud,
+            mon_bounds,
         );
 
         // 4. Crisp ClearType UI text labels (exclude dropdown rect for base labels so nothing bleeds through!)
