@@ -777,7 +777,7 @@ pub fn draw_shortcut_hud(
             ("P / B / S", "贴图 · 美化 · 另存为"),
             ("L / G / O / A", "长截 · 录屏 · OCR · AI"),
             ("方向键", "1px 微调选区"),
-            ("Ctrl+Z / H", "撤销 · 隐藏本提示"),
+            ("Ctrl+Z / Y", "撤销 · 重做"),
         ]
     } else {
         &[
