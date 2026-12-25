@@ -25,6 +25,9 @@ use windows::Win32::Graphics::Gdi::{
     TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Accessibility::{
+    SKF_CONFIRMHOTKEY, SKF_HOTKEYACTIVE, SKF_STICKYKEYSON, STICKYKEYS,
+};
 use windows::Win32::UI::Controls::Dialogs::{ChooseColorW, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::Ime::{
@@ -33,15 +36,16 @@ use windows::Win32::UI::Input::Ime::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END,
-    VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
+    VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
     GetWindowLongPtrW, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW, SetCursor,
-    SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow, TranslateMessage, CREATESTRUCTW,
-    CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, IDC_ARROW, IDC_CROSS, IDC_IBEAM,
-    IDC_SIZEALL, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, MSG, SW_SHOW, WM_CHAR, WM_CREATE,
-    WM_DESTROY, WM_ERASEBKGND, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDBLCLK,
+    SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow, SystemParametersInfoW,
+    TranslateMessage, CREATESTRUCTW, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, IDC_ARROW,
+    IDC_CROSS, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, MSG,
+    SPI_GETSTICKYKEYS, SPI_SETSTICKYKEYS, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_CHAR,
+    WM_CREATE, WM_DESTROY, WM_ERASEBKGND, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDBLCLK,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_TIMER,
     WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
@@ -593,6 +597,69 @@ pub fn run_capture_overlay(
     run_capture_overlay_with_initial_sel(desktop, top_windows, cfg, direct_mode, None)
 }
 
+/// Temporarily suppresses Windows' "5x Shift = Sticky Keys" popup while the capture overlay
+/// is active (Microsoft's recommended Win32 pattern for apps that frequently use `Shift`).
+/// If Sticky Keys is already enabled (`SKF_STICKYKEYSON`), leaves system accessibility untouched.
+/// Always restores the exact original `STICKYKEYS` flags on `Drop` without writing the registry.
+struct StickyKeysGuard {
+    saved: Option<STICKYKEYS>,
+}
+
+impl StickyKeysGuard {
+    fn acquire() -> Self {
+        let mut sk = STICKYKEYS {
+            cbSize: std::mem::size_of::<STICKYKEYS>() as u32,
+            ..Default::default()
+        };
+        let ok = unsafe {
+            SystemParametersInfoW(
+                SPI_GETSTICKYKEYS,
+                sk.cbSize,
+                Some((&mut sk as *mut STICKYKEYS).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+            .is_ok()
+        };
+        if !ok {
+            return Self { saved: None };
+        }
+        let already_on = (sk.dwFlags & SKF_STICKYKEYSON).0 != 0;
+        let hotkey_flags = SKF_HOTKEYACTIVE | SKF_CONFIRMHOTKEY;
+        if already_on || (sk.dwFlags & hotkey_flags).0 == 0 {
+            return Self { saved: None };
+        }
+        let mut suppressed = sk;
+        suppressed.dwFlags &= !hotkey_flags;
+        let applied = unsafe {
+            SystemParametersInfoW(
+                SPI_SETSTICKYKEYS,
+                suppressed.cbSize,
+                Some((&mut suppressed as *mut STICKYKEYS).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+            .is_ok()
+        };
+        Self {
+            saved: if applied { Some(sk) } else { None },
+        }
+    }
+}
+
+impl Drop for StickyKeysGuard {
+    fn drop(&mut self) {
+        if let Some(mut orig) = self.saved.take() {
+            unsafe {
+                let _ = SystemParametersInfoW(
+                    SPI_SETSTICKYKEYS,
+                    orig.cbSize,
+                    Some((&mut orig as *mut STICKYKEYS).cast()),
+                    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+                );
+            }
+        }
+    }
+}
+
 fn run_capture_overlay_with_initial_sel(
     desktop: CapturedDesktop,
     top_windows: Vec<TopWindowInfo>,
@@ -600,6 +667,7 @@ fn run_capture_overlay_with_initial_sel(
     direct_mode: u8,
     initial_sel: Option<ScreenRect>,
 ) -> OverlayOutcome {
+    let _sticky_guard = StickyKeysGuard::acquire();
     let ox = desktop.origin_x;
     let oy = desktop.origin_y;
     let w = desktop.width as i32;
@@ -1284,8 +1352,11 @@ fn run_capture_overlay_with_initial_sel(
                         st.outcome = Some(OverlayOutcome::Copy(img));
                         let _ = DestroyWindow(hwnd);
                     }
-                } else if vk == VK_SHIFT.0 && st.selection.is_none() {
-                    // PixPin-style Shift key toggles RGB <-> HEX in magnifier!
+                } else if (vk == VK_SHIFT.0 || vk == VK_TAB.0)
+                    && st.selection.is_none()
+                    && (lparam.0 & (1 << 30)) == 0
+                {
+                    // Shift (or Tab) toggles RGB <-> HEX in magnifier (ignore key auto-repeat)
                     st.color_fmt_rgb = !st.color_fmt_rgb;
                     let _ = InvalidateRect(hwnd, None, false);
                 } else if vk == VK_DELETE.0 {
@@ -2024,6 +2095,42 @@ mod tests {
 
         let right_local = clamp_monitor_rect_to_overlay(0, 0, 2560, 1600, -1920, 0, 4480, 1600);
         assert_eq!(right_local, ScreenRect { x: 1920, y: 0, w: 2560, h: 1600 });
+    }
+
+    #[test]
+    fn test_sticky_keys_guard_restores_exact_flags() {
+        let mut before = STICKYKEYS {
+            cbSize: std::mem::size_of::<STICKYKEYS>() as u32,
+            ..Default::default()
+        };
+        let ok_before = unsafe {
+            SystemParametersInfoW(
+                SPI_GETSTICKYKEYS,
+                before.cbSize,
+                Some((&mut before as *mut STICKYKEYS).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+            .is_ok()
+        };
+        assert!(ok_before);
+        {
+            let _guard = StickyKeysGuard::acquire();
+        }
+        let mut after = STICKYKEYS {
+            cbSize: std::mem::size_of::<STICKYKEYS>() as u32,
+            ..Default::default()
+        };
+        let ok_after = unsafe {
+            SystemParametersInfoW(
+                SPI_GETSTICKYKEYS,
+                after.cbSize,
+                Some((&mut after as *mut STICKYKEYS).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+            .is_ok()
+        };
+        assert!(ok_after);
+        assert_eq!(before.dwFlags, after.dwFlags);
     }
 }
 
