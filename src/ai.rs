@@ -30,7 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, CREATESTRUCTW, CS_HREDRAW,
     CS_VREDRAW, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GWLP_USERDATA, HMENU, ICON_BIG,
     ICON_SMALL, IDC_ARROW, MSG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SW_SHOW, WINDOW_STYLE, WM_COMMAND, WM_CREATE, WM_CTLCOLORSTATIC, WM_DESTROY,
+    SM_YVIRTUALSCREEN, SW_HIDE, SW_SHOW, WINDOW_STYLE, WM_COMMAND, WM_CREATE, WM_CTLCOLORSTATIC, WM_DESTROY,
     WM_KEYDOWN, WM_PAINT, WM_SETFONT, WM_SETICON, WM_SIZE, WM_TIMER, WM_USER, WNDCLASSW,
     WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_SYSMENU, WS_TABSTOP,
     WS_VISIBLE, WS_VSCROLL,
@@ -71,7 +71,7 @@ impl AiTask {
                 }
             }
             AiTask::FormulaLatex => {
-                "请精准识别图片中的所有数学/化学公式，直接输出标准 LaTeX 代码（行间公式用 $$...$$ 包裹）。如有多个公式请逐行编号输出，不要输出无关解释。".to_string()
+                "请精准识别图片中的数学/化学公式，严格遵守以下排版与输出规则：\n1. 仅输出纯 LaTeX 公式主体，严禁包含任何外层定界符（不要加 $$...$$、$...$、\\[...\\]、\\(...\\)）或 Markdown 代码块标记（```latex）。\n2. 严格还原字形正斜体：图中若微分算子 d、自然常数 e、虚数单位 i、单位、化学元素或下标呈正体（非斜体），请使用 \\mathrm{d}、\\mathrm{e}、\\mathrm{i} 等标准命令；粗体/黑板粗体/花体分别用 \\mathbf、\\mathbb、\\mathcal 准确还原。\n3. 若包含多行公式，请使用 aligned / cases 等标准环境或逐行纯公式输出，不要输出任何额外解释或前缀。".to_string()
             }
             AiTask::TableCsv => {
                 "请精准识别图片中的表格数据，先输出一份标准 Markdown 表格，再空两行输出一份可直接粘贴进 Excel 的 CSV（逗号分隔）文本。务必保持所有数字、单位和表头准确无误。".to_string()
@@ -412,7 +412,7 @@ fn build_text_fallback_prompt(task: AiTask, target_lang: &str, ocr_text: &str) -
             }
         }
         AiTask::FormulaLatex => format!(
-            "请将以下 OCR 提取的公式文本整理还原为标准 LaTeX 代码（行间公式用 $$...$$ 包裹），不要输出无关解释：\n\n{}",
+            "请将以下 OCR 提取的公式文本整理还原为纯 LaTeX 公式主体（不要加 $$...$$、$...$ 或 ```latex 代码块标记；微分算子 d / 自然常数 e / 虚数单位 i 等正体符号请规范使用 \\mathrm{{d}} 等命令；不要输出无关解释）：\n\n{}",
             ocr_text
         ),
         AiTask::TableCsv => format!(
@@ -829,6 +829,67 @@ pub fn run_ai_and_show(img: RgbaImage, task: AiTask, cfg: &AppConfig) {
     run_ai_streaming_popup(img, anchor, task, Arc::new(cfg.clone()));
 }
 
+/// Strip accidental Markdown code fences (` ```latex ... ``` `) and a single outer math delimiter
+/// (`$$...$$`, `\[...\]`, `\(...\)`, `$...$`) so FormulaLatex always yields clean, paste-ready LaTeX body.
+pub fn sanitize_latex_output(raw: &str) -> String {
+    let mut s = raw.trim();
+
+    // 1. Strip outer Markdown fenced code block (```latex ... ``` or ``` ... ```)
+    if let Some(rest) = s.strip_prefix("```") {
+        if let Some(body) = rest.strip_suffix("```") {
+            let body = if let Some(nl) = body.find('\n') {
+                let first_line = body[..nl].trim();
+                if first_line.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                    &body[nl + 1..]
+                } else {
+                    body
+                }
+            } else {
+                body
+            };
+            s = body.trim();
+        }
+    }
+
+    // 2. Strip a single balanced outer math delimiter pair (never mangling multi-span text)
+    loop {
+        let stripped = if let Some(inner) = s.strip_prefix("$$").and_then(|t| t.strip_suffix("$$")) {
+            let inner = inner.trim();
+            if !inner.contains("$$") { Some(inner) } else { None }
+        } else if let Some(inner) = s.strip_prefix("\\[").and_then(|t| t.strip_suffix("\\]")) {
+            let inner = inner.trim();
+            if !inner.contains("\\[") && !inner.contains("\\]") { Some(inner) } else { None }
+        } else if let Some(inner) = s.strip_prefix("\\(").and_then(|t| t.strip_suffix("\\)")) {
+            let inner = inner.trim();
+            if !inner.contains("\\(") && !inner.contains("\\)") { Some(inner) } else { None }
+        } else if s.len() >= 2 && s.starts_with('$') && s.ends_with('$') && !s.starts_with("$$") {
+            let inner = s[1..s.len() - 1].trim();
+            if !inner.contains('$') { Some(inner) } else { None }
+        } else {
+            None
+        };
+        match stripped {
+            Some(next) if !next.is_empty() => s = next,
+            _ => break,
+        }
+    }
+
+    s.to_string()
+}
+
+/// Wrap pure LaTeX body in display math `$$...$$` for Markdown editors on demand.
+pub fn wrap_latex_display_block(raw: &str) -> String {
+    let clean = sanitize_latex_output(raw);
+    if clean.is_empty() {
+        return String::new();
+    }
+    if clean.contains('\n') {
+        format!("$$\n{}\n$$", clean)
+    } else {
+        format!("$${}$$", clean)
+    }
+}
+
 /// Immediately open a sleek RustShot Studio streaming window right beside `anchor_rect` (`0 ms` delay!),
 /// show ~100ms local OCR preview while connecting, and stream AI tokens word-by-word as they arrive.
 pub fn spawn_ai_streaming_popup(
@@ -857,13 +918,14 @@ fn run_ai_streaming_popup(
         dark: bool,
         scale: f32,
         anim_tick: u32,
-        copied_flash: Option<Instant>,
+        copied_flash: Option<(Instant, &'static str)>,
         last_rendered_len: usize,
         last_rendered_preview: bool,
         edit: HWND,
         btn_trans: HWND,
         btn_formula: HWND,
         btn_table: HWND,
+        btn_copy_dollar: HWND,
         btn_copy: HWND,
         btn_close: HWND,
         font_body: HFONT,
@@ -903,6 +965,7 @@ fn run_ai_streaming_popup(
         btn_trans: HWND::default(),
         btn_formula: HWND::default(),
         btn_table: HWND::default(),
+        btn_copy_dollar: HWND::default(),
         btn_copy: HWND::default(),
         btn_close: HWND::default(),
         font_body: HFONT::default(),
@@ -936,6 +999,13 @@ fn run_ai_streaming_popup(
             let _ = SetWindowTextW(hwnd, PCWSTR(title_w.as_ptr()));
             let init_txt = to_wide("正在提取图像并连接视觉模型，请稍候...");
             let _ = SetWindowTextW(ps.edit, PCWSTR(init_txt.as_ptr()));
+            if !ps.btn_copy_dollar.is_invalid() {
+                let _ = ShowWindow(
+                    ps.btn_copy_dollar,
+                    if task == AiTask::FormulaLatex { SW_SHOW } else { SW_HIDE },
+                );
+            }
+            layout_children(hwnd, ps);
             SetTimer(hwnd, TIMER_ANIM, 85, None);
             let _ = InvalidateRect(hwnd, None, true);
         }
@@ -992,9 +1062,14 @@ fn run_ai_streaming_popup(
                     b.finished_secs = Some(b.started_at.elapsed().as_secs_f32());
                     match res {
                         Ok(full) => {
-                            b.ai_text = full.clone();
+                            let final_text = if task == AiTask::FormulaLatex {
+                                sanitize_latex_output(&full)
+                            } else {
+                                full
+                            };
+                            b.ai_text = final_text.clone();
                             b.phase = StreamPhase::Done;
-                            let _ = clipboard::copy_text_to_clipboard(&full);
+                            let _ = clipboard::copy_text_to_clipboard(&final_text);
                         }
                         Err(e) => {
                             b.error_text = Some(e);
@@ -1041,14 +1116,25 @@ fn run_ai_streaming_popup(
             let _ = MoveWindow(ps.btn_table, pad + w_sm + w_md + gap * 2, by, w_md, btn_h, true);
         }
 
-        // Right: `重新复制` + `关闭 (Esc)`
-        let close_w = (88.0 * s).round() as i32;
-        let copy_w = (96.0 * s).round() as i32;
+        // Right: optional `复制 $$` (Formula mode only) + `重新复制` + `关闭 (Esc)`
+        let close_w = (84.0 * s).round() as i32;
+        let copy_w = (88.0 * s).round() as i32;
+        let dollar_w = (76.0 * s).round() as i32;
         if !ps.btn_close.is_invalid() {
             let _ = MoveWindow(ps.btn_close, cw - pad - close_w, by, close_w, btn_h, true);
         }
         if !ps.btn_copy.is_invalid() {
             let _ = MoveWindow(ps.btn_copy, cw - pad - close_w - copy_w - gap, by, copy_w, btn_h, true);
+        }
+        if !ps.btn_copy_dollar.is_invalid() {
+            let _ = MoveWindow(
+                ps.btn_copy_dollar,
+                cw - pad - close_w - copy_w - dollar_w - gap * 2,
+                by,
+                dollar_w,
+                btn_h,
+                true,
+            );
         }
     }
 
@@ -1178,9 +1264,9 @@ fn run_ai_streaming_popup(
                     (StreamPhase::Connecting, 0.0)
                 };
 
-                let status_text = if let Some(cf) = ps.copied_flash {
+                let status_text = if let Some((cf, msg)) = ps.copied_flash {
                     if cf.elapsed().as_secs_f32() < 2.0 {
-                        "✓ 已重新复制到剪贴板".to_string()
+                        msg.to_string()
                     } else {
                         ps.copied_flash = None;
                         format!("✓ 已完成并自动复制 · {:.1}s", elapsed_s)
@@ -1272,7 +1358,17 @@ fn run_ai_streaming_popup(
                             };
                             if !to_copy.is_empty() {
                                 let _ = clipboard::copy_text_to_clipboard(&to_copy);
-                                ps.copied_flash = Some(Instant::now());
+                                ps.copied_flash = Some((Instant::now(), "✓ 已重新复制到剪贴板"));
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
+                        }
+                    }
+                    103 => {
+                        if let Ok(b) = ps.shared.lock() {
+                            let wrapped = wrap_latex_display_block(&b.ai_text);
+                            if !wrapped.is_empty() {
+                                let _ = clipboard::copy_text_to_clipboard(&wrapped);
+                                ps.copied_flash = Some((Instant::now(), "✓ 已复制 $$...$$ 公式块"));
                                 let _ = InvalidateRect(hwnd, None, false);
                             }
                         }
@@ -1433,8 +1529,12 @@ fn run_ai_streaming_popup(
             (*st).btn_trans = make_btn(201, "翻译");
             (*st).btn_formula = make_btn(202, "公式 LaTeX");
             (*st).btn_table = make_btn(203, "表格 CSV");
+            (*st).btn_copy_dollar = make_btn(103, "复制 $$");
             (*st).btn_copy = make_btn(101, "重新复制");
             (*st).btn_close = make_btn(102, "关闭 (Esc)");
+            if initial_task != AiTask::FormulaLatex && !(*st).btn_copy_dollar.is_invalid() {
+                let _ = ShowWindow((*st).btn_copy_dollar, SW_HIDE);
+            }
 
             layout_children(hwnd, &*st);
             let _ = ShowWindow(hwnd, SW_SHOW);
@@ -1497,5 +1597,34 @@ mod tests {
         out.push_str(&f.push("ink>\n你好世界"));
         out.push_str(&f.flush());
         assert_eq!(out, "你好世界");
+    }
+
+    #[test]
+    fn test_sanitize_latex_output_and_display_wrap() {
+        assert_eq!(
+            sanitize_latex_output("$$\\frac{\\mathrm{d}}{\\mathrm{d}x}x^n=nx^{n-1}$$"),
+            "\\frac{\\mathrm{d}}{\\mathrm{d}x}x^n=nx^{n-1}"
+        );
+        assert_eq!(
+            sanitize_latex_output("```latex\n\\[E = mc^2\\]\n```"),
+            "E = mc^2"
+        );
+        assert_eq!(
+            sanitize_latex_output("$a^2 + b^2 = c^2$"),
+            "a^2 + b^2 = c^2"
+        );
+        // Must not strip delimiters across two separate inline spans
+        assert_eq!(
+            sanitize_latex_output("$a$ and $b$"),
+            "$a$ and $b$"
+        );
+        assert_eq!(
+            wrap_latex_display_block("$$x^2$$"),
+            "$$x^2$$"
+        );
+        assert_eq!(
+            wrap_latex_display_block("a = 1\nb = 2"),
+            "$$\na = 1\nb = 2\n$$"
+        );
     }
 }
