@@ -1331,4 +1331,73 @@ mod tests {
         // Boundary compaction should keep frame count compact (well below 21 raw ticks)
         assert!(st.frames.len() <= 14, "Expected compacted frames, got {}", st.frames.len());
     }
+
+    #[test]
+    fn test_scroll_stitcher_benchmark_24_frames_hd() {
+        use crate::annotate::render_gdi_text;
+        let w = 960u32;
+        let view_h = 640u32;
+        let hdr_h = 44u32;
+        let step_px = 96u32;
+        let n_steps = 24u32;
+        let full_body_h = view_h + step_px * n_steps + 64;
+
+        let mut content = RgbaImage::from_pixel(w, full_body_h, Rgba([22, 25, 34, 255]));
+        for row in 0..(full_body_h / 36) {
+            let y = 14 + row * 36;
+            if y + 20 < full_body_h {
+                let line = format!(
+                    "RustShot Benchmark Row #{:03} — ZNCC bidirectional scroll capture verification [hash={:04X}]",
+                    row,
+                    (row * 7919 + 131) & 0xFFFF
+                );
+                render_gdi_text(&mut content, 24.0, y as f32, &line, [226, 232, 240, 255], 16.0);
+            }
+        }
+
+        let make_frame = |scroll_y: u32| -> RgbaImage {
+            let mut f = RgbaImage::from_pixel(w, view_h, Rgba([22, 25, 34, 255]));
+            for y in hdr_h..view_h {
+                let sy = scroll_y + (y - hdr_h);
+                if sy < full_body_h {
+                    let dst_off = (y * w * 4) as usize;
+                    let src_off = (sy * w * 4) as usize;
+                    let row_bytes = (w * 4) as usize;
+                    f.as_mut()[dst_off..dst_off + row_bytes]
+                        .copy_from_slice(&content.as_raw()[src_off..src_off + row_bytes]);
+                }
+            }
+            for y in 0..hdr_h {
+                for x in 0..w {
+                    f.put_pixel(x, y, Rgba([15, 17, 23, 255]));
+                }
+            }
+            render_gdi_text(&mut f, 20.0, 12.0, "RustShot Benchmark Header", [248, 250, 252, 255], 16.0);
+            f
+        };
+
+        let frames: Vec<RgbaImage> = (0..=n_steps).map(|i| make_frame(i * step_px)).collect();
+        let t0 = std::time::Instant::now();
+        let mut st = LiveScrollStitcher::new(frames[0].clone(), 8000);
+        for f in frames.into_iter().skip(1) {
+            let _ = st.push_frame(f);
+        }
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let ms_per_frame = elapsed_ms / n_steps as f64;
+        let expected_h = (view_h + step_px * n_steps) as i32;
+        println!(
+            "Scroll benchmark (960x640 x {} frames): total={:.1}ms, avg={:.2}ms/frame, stitched={}x{}",
+            n_steps,
+            elapsed_ms,
+            ms_per_frame,
+            st.canvas.width(),
+            st.canvas.height()
+        );
+        assert!(
+            (st.canvas.height() as i32 - expected_h).abs() <= 8,
+            "Expected stitched height ~{}, got {}",
+            expected_h,
+            st.canvas.height()
+        );
+    }
 }

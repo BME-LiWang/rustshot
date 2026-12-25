@@ -4862,4 +4862,87 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn test_zero_gdi_handle_leak_over_120_studio_frames() {
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetGuiResources, GR_GDIOBJECTS};
+
+        let mut cfg = AppConfig::default();
+        cfg.general.dark_theme = true;
+        cfg.general.theme_preset = "nord".to_string();
+        let mut st = SettingsState {
+            host_hwnd: 0,
+            cfg,
+            active_tab: NavTab::Studio,
+            keybind_sub: KeybindSubTab::Capture,
+            dpi_scale: 1.5,
+            scroll_y: 0,
+            max_scroll: 0,
+            hover_id: None,
+            active_text: None,
+            recording_hotkey: None,
+            reveal_api_key: false,
+            preset_dropdown_open: false,
+            ai_editor_tab: 0,
+            ai_vendor_idx: 2,
+            ai_vendor_dropdown_open: false,
+            ai_advanced_open: false,
+            ai_editing_id: None,
+            ai_custom_name: String::new(),
+            ai_fetched_models: Vec::new(),
+            ai_fetching_models: false,
+            ai_fetch_gen: 0,
+            ai_fetch_result: Arc::new(Mutex::new(None)),
+            show_onboarding: false,
+            onboarding_step: 0,
+            toast_msg: None,
+            hit_items: Vec::new(),
+            history_items: Vec::new(),
+            saved_himc: HIMC::default(),
+            fonts: None,
+        };
+
+        let tabs = [
+            NavTab::Studio,
+            NavTab::History,
+            NavTab::Optics,
+            NavTab::OcrAi,
+            NavTab::Keybinds,
+        ];
+        unsafe {
+            let fonts = FontCache::new(1.5, 14);
+            // Warm up GDI subsystem
+            for i in 0..5 {
+                st.active_tab = tabs[i % tabs.len()];
+                let _ = render_studio_frame(&st, &fonts, 1280, 820);
+            }
+            let proc = GetCurrentProcess();
+            let gdi_before = GetGuiResources(proc, GR_GDIOBJECTS);
+            let t0 = Instant::now();
+            for i in 0..120 {
+                st.active_tab = tabs[i % tabs.len()];
+                st.show_onboarding = i % 12 == 0;
+                st.onboarding_step = (i / 12) % 4;
+                st.preset_dropdown_open = st.active_tab == NavTab::Optics && i % 2 == 0;
+                let _ = render_studio_frame(&st, &fonts, 1280, 820);
+            }
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let gdi_after = GetGuiResources(proc, GR_GDIOBJECTS);
+            let delta = gdi_after as i64 - gdi_before as i64;
+            println!(
+                "GDI stress benchmark (120 HiDPI Studio frames): before={}, after={}, delta={}, avg={:.2}ms/frame",
+                gdi_before,
+                gdi_after,
+                delta,
+                elapsed_ms / 120.0
+            );
+            assert!(
+                delta <= 4,
+                "Detected GDI handle leak across 120 frames: before={}, after={} (delta={})",
+                gdi_before,
+                gdi_after,
+                delta
+            );
+        }
+    }
 }

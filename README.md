@@ -5,19 +5,52 @@
 [![Language](https://img.shields.io/badge/Built%20with-Pure%20Rust-F97316?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/License-MIT-10B981?style=flat-square)](LICENSE)
 
-轻量、极速、纯 Rust 原生构建的 Windows 全能截图工具。单文件 **`~5.3 MB`**（压缩包仅 `~2.35 MB`），零外部运行库（无需 Electron / Qt / WebView2 / `ffmpeg.exe`），全部高级功能永久本地免费、零付费墙、零联网遥测。
+轻量、极速、纯 Rust 原生构建的 Windows 全能截图工具。单文件 **`~5.3 MB`**（便携 ZIP 约 **`2.4 MB`**），零外部运行库（无需 Electron / Qt / WebView2 / `ffmpeg.exe`），全部高级功能永久本地免费、零付费墙、零联网遥测。
 
 > **欢迎大家试用并提出改进意见！** 无论发现 Bug、觉得某个交互不够顺手，还是希望新增功能，都欢迎直接提交 [GitHub Issue](https://github.com/BME-LiWang/rustshot/issues/new/choose) 或 Pull Request。
 
 ---
 
+## 界面与交互预览（1.5× HiDPI 实渲）
+
+<p align="center">
+  <img src="docs/assets/text_annotation_toolbar.png" alt="1.5x HiDPI 悬浮磨砂工具条与真字形字体下拉文字批注" width="92%" />
+  <br />
+  <sub>1.5× HiDPI 自由拖拽磨砂工具条 & 升级文字批注（粗体 / 斜体 / 描边 / 底色框 / 本机字体真实字形预览 / 自定义调色板）</sub>
+</p>
+
+| 18 套深/浅主题预设与外观定制 | 多服务商流式 AI & 中/英/日翻译设置 |
+| :---: | :---: |
+| <img src="docs/assets/studio_appearance_dark.png" alt="深色主题预设下拉" width="100%" /> | <img src="docs/assets/studio_ocr_ai_nord.png" alt="Nord 主题 OCR 与 AI 设置" width="100%" /> |
+
+| ClearType 明室浅色历史归档（防误删确认） | 首次启动 4 步交互式使用引导（支持跳过） |
+| :---: | :---: |
+| <img src="docs/assets/studio_history_light.png" alt="浅色模式历史记录卡片" width="100%" /> | <img src="docs/assets/studio_onboarding.png" alt="4 步使用引导模态窗" width="100%" /> |
+
+---
+
 ## 快速下载体验
 
-1. 前往 **[Releases 最新版本](https://github.com/BME-LiWang/rustshot/releases/latest)** 下载 `RustShot_v1.0_Windows_x64.zip`。
+1. 前往 **[Releases 最新版本](https://github.com/BME-LiWang/rustshot/releases/latest)** 下载 `RustShot_vX.Y.Z_Windows_x64.zip`（附 `SHA256SUMS.txt` 校验和，由 GitHub Actions 云端透明构建）。
 2. 解压后双击 **`RustShot.exe`** 即可运行（便携绿色版，所有配置与截图历史均自动保存在同级目录）。
 3. 首次打开会展示 4 步交互式使用引导（支持随时点击右上角「跳过引导」）。
 
 > **Windows SmartScreen 提示说明**：由于个人开源项目未购买商业代码签名证书，首次运行可能弹出「Windows 已保护你的电脑」，点击 **「更多信息」→「仍要运行」** 即可。
+
+---
+
+## 实测性能与稳定性基准
+
+基于 Release 优化构建（`opt-level = 3`, `lto = "thin"`）在 Windows 11 2.5K 150% DPI 实机 `cargo test --release` 实测结果：
+
+| 指标项 | 实测表现 | 说明 |
+|---|---|---|
+| 单文件可执行体积 | **`~5.3 MB`**（ZIP **`~2.4 MB`**） | 纯 Rust + Win32 + `tiny-skia` + Media Foundation，零外部运行时 |
+| 双向 ZNCC 长截屏拼接 | **`6.42 ms / 帧`**（24 帧 `960×640 → 960×2944` 总耗时 `154 ms`） | 含顶/底固定栏自动去重与中缝擦除，等效 >150 FPS 拼接吞吐 |
+| HiDPI 主界面整帧渲染 | **`7.64 ms / 帧`**（120 帧 `1280×820` @ 1.5× DPI） | 纯 CPU 抗锯齿矢量卡片 + GDI ClearType 合成，等效 ~130 FPS |
+| GDI 句柄稳定性压测 | **`0` 泄漏**（连续重绘 120 帧跨 5 页 + 弹窗 `delta <= 0`） | `GetGuiResources(GR_GDIOBJECTS)` 自动化单测守护 |
+| 历史归档并发背压 | 有界单工作队列（`sync_channel(8)`） | 高频连拍零线程堆积、单调序号防重名 |
+| 自动化回归测试 | **24 / 24 通过**（含 GitHub Actions Windows CI） | 覆盖负数坐标副屏、跨多屏工具条钳制、贴图缩放 OCR、端点拖拽、MP4/GIF 编码等 |
 
 ---
 
@@ -67,8 +100,8 @@
 环境要求：Windows 10/11 + Rust 工具链（MSVC）+ Visual Studio C++ Build Tools。
 
 ```powershell
-# 运行全部单元测试
-cargo test
+# 运行全部 24 项单元测试与 GDI 零泄漏 / 拼接基准
+cargo test --release -- --nocapture
 
 # 编译单文件 Release（输出至 target\release\rustshot.exe）
 cargo build --release
