@@ -1,4 +1,4 @@
-# RustShot Optical Studio v1.0
+# RustShot Optical Studio v1.0.1
 
 [![CI](https://github.com/BME-LiWang/rustshot/actions/workflows/ci.yml/badge.svg)](https://github.com/BME-LiWang/rustshot/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?style=flat-square&logo=windows)](https://github.com/BME-LiWang/rustshot/releases/latest)
@@ -31,7 +31,7 @@
 
 ## 快速下载体验
 
-1. 前往 **[Releases 最新版本](https://github.com/BME-LiWang/rustshot/releases/latest)** 下载 `RustShot_vX.Y.Z_Windows_x64.zip`（附 `SHA256SUMS.txt` 校验和，由 GitHub Actions 云端透明构建）。
+1. 前往 **[Releases 最新版本](https://github.com/BME-LiWang/rustshot/releases/latest)** 下载 `RustShot_v1.0.1_Windows_x64.zip`（附 `SHA256SUMS.txt` 校验和，由 GitHub Actions 云端透明构建，可用 `Get-FileHash` 核验完整性）。
 2. 解压后双击 **`RustShot.exe`** 即可运行（便携绿色版，所有配置与截图历史均自动保存在同级目录）。
 3. 首次打开会展示 4 步交互式使用引导（支持随时点击右上角「跳过引导」）。
 
