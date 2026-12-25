@@ -1,5 +1,6 @@
 # RustShot Optical Studio v1.0
 
+[![CI](https://github.com/BME-LiWang/rustshot/actions/workflows/ci.yml/badge.svg)](https://github.com/BME-LiWang/rustshot/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?style=flat-square&logo=windows)](https://github.com/BME-LiWang/rustshot/releases/latest)
 [![Language](https://img.shields.io/badge/Built%20with-Pure%20Rust-F97316?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/License-MIT-10B981?style=flat-square)](LICENSE)

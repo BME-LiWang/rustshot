@@ -1935,6 +1935,30 @@ pub fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// Convert a physical Win32 monitor rectangle into clamped overlay-local coordinates.
+/// Handles negative-origin secondary monitors (e.g. secondary monitor placed left/above primary).
+pub(crate) fn clamp_monitor_rect_to_overlay(
+    mon_left: i32,
+    mon_top: i32,
+    mon_right: i32,
+    mon_bottom: i32,
+    desk_ox: i32,
+    desk_oy: i32,
+    desk_w: i32,
+    desk_h: i32,
+) -> ScreenRect {
+    let lx = (mon_left - desk_ox).max(0).min(desk_w.saturating_sub(1));
+    let ty = (mon_top - desk_oy).max(0).min(desk_h.saturating_sub(1));
+    let rx = (mon_right - desk_ox).max(lx + 1).min(desk_w);
+    let by = (mon_bottom - desk_oy).max(ty + 1).min(desk_h);
+    ScreenRect {
+        x: lx,
+        y: ty,
+        w: rx - lx,
+        h: by - ty,
+    }
+}
+
 /// Resolve the active physical monitor's work area in overlay-local coordinates so
 /// mixed-DPI multi-monitor setups never straddle the toolbar across screen bezels.
 fn monitor_bounds_for_selection(
@@ -1957,19 +1981,28 @@ fn monitor_bounds_for_selection(
         };
         if GetMonitorInfoW(hmon, &mut mi).as_bool() {
             let rc = mi.rcMonitor;
-            let lx = (rc.left - desk_ox).clamp(0, desk_w.saturating_sub(1));
-            let ty = (rc.top - desk_oy).clamp(0, desk_h.saturating_sub(1));
-            let rx = (rc.right - desk_ox).clamp(lx + 1, desk_w);
-            let by = (rc.bottom - desk_oy).clamp(ty + 1, desk_h);
-            return ScreenRect {
-                x: lx,
-                y: ty,
-                w: rx - lx,
-                h: by - ty,
-            };
+            return clamp_monitor_rect_to_overlay(
+                rc.left, rc.top, rc.right, rc.bottom, desk_ox, desk_oy, desk_w, desk_h,
+            );
         }
     }
     fallback
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_multi_monitor_negative_origin_and_mixed_height_clamping() {
+        // Left 1080p monitor at (-1920, 200)..(0, 1280), Right 2.5K primary at (0, 0)..(2560, 1600)
+        // Virtual desktop: origin = (-1920, 0), size = (4480, 1600)
+        let left_local = clamp_monitor_rect_to_overlay(-1920, 200, 0, 1280, -1920, 0, 4480, 1600);
+        assert_eq!(left_local, ScreenRect { x: 0, y: 200, w: 1920, h: 1080 });
+
+        let right_local = clamp_monitor_rect_to_overlay(0, 0, 2560, 1600, -1920, 0, 4480, 1600);
+        assert_eq!(right_local, ScreenRect { x: 1920, y: 0, w: 2560, h: 1600 });
+    }
 }
 
 fn parse_hex_color(hex: &str) -> [u8; 3] {

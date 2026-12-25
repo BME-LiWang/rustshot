@@ -1,11 +1,31 @@
 use image::{imageops::FilterType, DynamicImage, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Mutex, OnceLock};
 
 const MAX_HISTORY_ITEMS: usize = 40;
+const HISTORY_QUEUE_CAPACITY: usize = 8;
 
 static HISTORY_LOCK: Mutex<()> = Mutex::new(());
+static HISTORY_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn history_worker_tx() -> &'static SyncSender<(RgbaImage, String)> {
+    static TX: OnceLock<SyncSender<(RgbaImage, String)>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<(RgbaImage, String)>(HISTORY_QUEUE_CAPACITY);
+        std::thread::Builder::new()
+            .name("rustshot-history-worker".to_string())
+            .spawn(move || {
+                while let Ok((img, tag)) = rx.recv() {
+                    let _ = record_history_sync(&img, &tag);
+                }
+            })
+            .expect("spawn history worker");
+        tx
+    })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistoryEntry {
@@ -43,20 +63,23 @@ fn index_path() -> PathBuf {
     history_dir().join("index.json")
 }
 
-/// Persist a screenshot into the rolling history archive (non-blocking friendly; safe across threads).
+/// Persist a screenshot into the rolling history archive via a bounded single-worker queue.
+/// Non-blocking with backpressure: never spawns unbounded threads during rapid captures.
 pub fn record_history(img: &RgbaImage, tag: &str) {
-    let img_c = img.clone();
-    let tag_s = tag.to_string();
-    std::thread::spawn(move || {
-        let _ = record_history_sync(&img_c, &tag_s);
-    });
+    let _ = history_worker_tx().try_send((img.clone(), tag.to_string()));
 }
 
 pub fn record_history_sync(img: &RgbaImage, tag: &str) -> Result<HistoryEntry, String> {
     let _g = HISTORY_LOCK.lock().unwrap();
     let dir = history_dir();
     let now = chrono::Local::now();
-    let id = format!("{}_{}", now.format("%Y%m%d_%H%M%S"), now.timestamp_subsec_millis());
+    let seq = HISTORY_SEQ.fetch_add(1, Ordering::Relaxed);
+    let id = format!(
+        "{}_{}_{}",
+        now.format("%Y%m%d_%H%M%S"),
+        now.timestamp_subsec_millis(),
+        seq
+    );
     let timestamp = now.format("%m-%d %H:%M:%S").to_string();
     let image_file = format!("{}.png", id);
     let thumb_file = format!("{}_thumb.png", id);
@@ -169,9 +192,12 @@ mod tests {
     #[test]
     fn test_history_record_load_and_delete() {
         let img = RgbaImage::from_pixel(64, 48, Rgba([30, 120, 220, 255]));
-        let e = record_history_sync(&img, "测试").unwrap();
-        let loaded = load_history_image(&e).unwrap();
+        let e1 = record_history_sync(&img, "测试1").unwrap();
+        let e2 = record_history_sync(&img, "测试2").unwrap();
+        assert_ne!(e1.id, e2.id, "Rapid consecutive captures must get distinct IDs");
+        let loaded = load_history_image(&e1).unwrap();
         assert_eq!(loaded.dimensions(), (64, 48));
-        delete_history_entry(&e.id);
+        delete_history_entry(&e1.id);
+        delete_history_entry(&e2.id);
     }
 }

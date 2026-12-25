@@ -506,8 +506,6 @@ fn run_pin_window(img: RgbaImage, rect: ScreenRect, cfg: Arc<AppConfig>) {
 
                     // Alpha-blend translucent sky-blue selection highlight directly over highlighted OCR words!
                     if !st.selected_word_indices.is_empty() && !bits_ptr.is_null() && dw > 0 && dh > 0 {
-                        let sx = dw as f32 / st.img.width().max(1) as f32;
-                        let sy = dh as f32 / st.img.height().max(1) as f32;
                         let dst = std::slice::from_raw_parts_mut(
                             bits_ptr as *mut u8,
                             (dw * dh * 4) as usize,
@@ -515,10 +513,16 @@ fn run_pin_window(img: RgbaImage, rect: ScreenRect, cfg: Arc<AppConfig>) {
                         if let Ok(words) = st.ocr_words.lock() {
                             for &wi in &st.selected_word_indices {
                                 if let Some(w) = words.get(wi) {
-                                    let x0 = ((w.x * sx).floor() as i32 - 2).max(0).min(dw - 1);
-                                    let y0 = ((w.y * sy).floor() as i32 - 1).max(0).min(dh - 1);
-                                    let x1 = (((w.x + w.w) * sx).ceil() as i32 + 2).max(x0).min(dw);
-                                    let y1 = (((w.y + w.h) * sy).ceil() as i32 + 1).max(y0).min(dh);
+                                    let (x0, y0, x1, y1) = map_ocr_word_to_client_rect(
+                                        w.x,
+                                        w.y,
+                                        w.w,
+                                        w.h,
+                                        st.img.width(),
+                                        st.img.height(),
+                                        dw,
+                                        dh,
+                                    );
                                     for yy in y0..y1 {
                                         let row_off = (yy * dw * 4) as usize;
                                         for xx in x0..x1 {
@@ -846,4 +850,49 @@ pub fn save_image_auto(img: &RgbaImage, cfg: &AppConfig) -> Result<String, Strin
         img.save(&path).map_err(|e| e.to_string())?;
     }
     Ok(path.to_string_lossy().into_owned())
+}
+
+/// Map an OCR word bounding box (in original image pixels) to clamped pin client coordinates
+/// using the exact rendered client dimensions (`dw × dh`) so highlights stay 1:1 aligned at any zoom.
+pub(crate) fn map_ocr_word_to_client_rect(
+    wx: f32,
+    wy: f32,
+    ww: f32,
+    wh: f32,
+    img_w: u32,
+    img_h: u32,
+    dw: i32,
+    dh: i32,
+) -> (i32, i32, i32, i32) {
+    if dw <= 0 || dh <= 0 {
+        return (0, 0, 0, 0);
+    }
+    let sx = dw as f32 / img_w.max(1) as f32;
+    let sy = dh as f32 / img_h.max(1) as f32;
+    let x0 = ((wx * sx).floor() as i32 - 2).max(0).min(dw - 1);
+    let y0 = ((wy * sy).floor() as i32 - 1).max(0).min(dh - 1);
+    let x1 = (((wx + ww) * sx).ceil() as i32 + 2).max(x0).min(dw);
+    let y1 = (((wy + wh) * sy).ceil() as i32 + 1).max(y0).min(dh);
+    (x0, y0, x1, y1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_pin_ocr_word_mapping_across_zooms_and_tiny_clamps() {
+        // 1.0x zoom
+        let (x0, y0, x1, y1) = map_ocr_word_to_client_rect(100.0, 40.0, 80.0, 20.0, 400, 200, 400, 200);
+        assert_eq!((x0, y0, x1, y1), (98, 39, 182, 61));
+
+        // 1.75x zoom
+        let (x0, y0, x1, y1) = map_ocr_word_to_client_rect(100.0, 40.0, 80.0, 20.0, 400, 200, 700, 350);
+        assert_eq!((x0, y0, x1, y1), (173, 69, 317, 106));
+
+        // Tiny clamped pin window (32x32 min size) — must never panic or exceed bounds
+        let (x0, y0, x1, y1) = map_ocr_word_to_client_rect(10.0, 5.0, 30.0, 15.0, 20, 10, 32, 32);
+        assert!(x0 >= 0 && x1 <= 32 && x0 <= x1);
+        assert!(y0 >= 0 && y1 <= 32 && y0 <= y1);
+    }
 }

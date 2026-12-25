@@ -2075,4 +2075,49 @@ mod tests {
         assert!(layout.dropdown_panel.is_some());
         assert!(layout.buttons.len() >= 35);
     }
+
+    #[test]
+    fn test_toolbar_clamps_inside_multi_monitor_and_mixed_dpi_bounds() {
+        let tstyle = TextStyleUi {
+            font_size: 20.0,
+            font_family: "Microsoft YaHei UI".to_string(),
+            bold: false,
+            italic: false,
+            outline: true,
+            bg_fill: false,
+            active_color: PALETTE[0],
+            show_font_dropdown: true,
+            show_size_dropdown: false,
+            font_scroll: 0,
+        };
+        // Secondary right monitor in a dual-monitor virtual desktop: x = 1920..4480, y = 0..1600
+        let right_mon = ScreenRect { x: 1920, y: 0, w: 2560, h: 1600 };
+        for scale in [1.0f32, 1.5, 2.0] {
+            // Selection touching bottom-left seam of the right monitor
+            let sel = ScreenRect { x: 1925, y: 1320, w: 420, h: 260 };
+            let lay = compute_toolbar_layout(
+                sel,
+                right_mon,
+                ToolKind::Text,
+                0,
+                1,
+                &tstyle,
+                false,
+                scale,
+                None,
+            );
+            assert!(
+                lay.main_panel.x >= right_mon.x,
+                "Toolbar straddled left monitor seam at scale {}: x={} < {}",
+                scale,
+                lay.main_panel.x,
+                right_mon.x
+            );
+            assert!(
+                lay.main_panel.y >= right_mon.y && lay.main_panel.bottom() <= right_mon.bottom(),
+                "Toolbar escaped vertical monitor bounds at scale {}",
+                scale
+            );
+        }
+    }
 }
